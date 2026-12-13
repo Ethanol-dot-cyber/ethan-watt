@@ -13,7 +13,27 @@ export default {
       },
     },
     extend: {
+      fontFamily: {
+        sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"],
+      },
+      boxShadow: {
+        soft: "var(--shadow-soft)",
+        lift: "var(--shadow-lift)",
+      },
       colors: {
+        teal: {
+          DEFAULT: "hsl(var(--teal))",
+          strong: "hsl(var(--teal-strong))",
+          soft: "hsl(var(--teal-soft))",
+        },
+        warning: {
+          soft: "hsl(var(--warning-soft))",
+          strong: "hsl(var(--warning-strong))",
+        },
+        navy: {
+          DEFAULT: "hsl(var(--navy))",
+          muted: "hsl(var(--navy-muted))",
+        },
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",
@@ -64,6 +84,14 @@ export default {
         sm: "calc(var(--radius) - 4px)",
       },
       keyframes: {
+        float: {
+          "0%, 100%": { transform: "translateY(0)" },
+          "50%": { transform: "translateY(-10px)" },
+        },
+        "fade-up": {
+          from: { opacity: "0", transform: "translateY(8px)" },
+          to: { opacity: "1", transform: "translateY(0)" },
+        },
         "accordion-down": {
           from: {
             height: "0",
@@ -82,6 +110,8 @@ export default {
         },
       },
       animation: {
+        float: "float 6s ease-in-out infinite",
+        "fade-up": "fade-up 0.3s ease-out both",
         "accordion-down": "accordion-down 0.2s ease-out",
         "accordion-up": "accordion-up 0.2s ease-out",
       },
