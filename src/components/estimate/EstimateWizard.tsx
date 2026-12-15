@@ -148,16 +148,21 @@ function Field({
 }) {
   return (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-        <div className="flex items-center gap-1">
-          <Label htmlFor={id} className="font-medium leading-6">
-            {label} <span className="ml-1 text-xs font-normal text-muted-foreground">{required ? "Required" : "Optional"}</span>
-          </Label>
-          {term && <TermHelp term={term} />}
-        </div>
-        <DocBadge status={status} />
+      <div className="flex items-start gap-1">
+        <Label htmlFor={id} className="font-medium leading-6">
+          {label}{" "}
+          <span className="ml-1 whitespace-nowrap text-xs font-normal text-muted-foreground">
+            {required ? "Required" : "Optional"}
+          </span>
+        </Label>
+        {term && <TermHelp term={term} />}
       </div>
       {children}
+      {status && (
+        <p>
+          <DocBadge status={status} />
+        </p>
+      )}
       {error && (
         <p id={`${id}-error`} className="text-sm text-destructive">
           {error}

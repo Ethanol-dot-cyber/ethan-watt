@@ -395,7 +395,7 @@ const Results = () => {
           </span>
         </p>
 
-        <section aria-labelledby="how-title" className={cn(card, "mt-6 !py-2")}>
+        <section className={cn(card, "mt-6 !py-2")}>
           <Accordion type="single" collapsible defaultValue="how">
             <AccordionItem value="how" className="border-b-0">
               <AccordionTrigger className="text-left hover:no-underline">

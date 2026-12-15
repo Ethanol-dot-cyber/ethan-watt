@@ -15,7 +15,8 @@ export function SiteLayout() {
     if (hash) {
       document.getElementById(hash.slice(1))?.scrollIntoView();
     } else {
-      window.scrollTo(0, 0);
+      // Instant, so a new page (such as the results) opens at its top instead of gliding up from where the last one was.
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
     }
   }, [pathname, hash]);
 
