@@ -1,12 +1,15 @@
 import type { ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookmarkCheck, BookmarkPlus, Download, Info, Loader2, RotateCcw, Star, StarHalf } from "lucide-react";
+import { BookmarkCheck, BookmarkPlus, Download, Info, Loader2, Pencil, RotateCcw, Star, StarHalf } from "lucide-react";
 import { toast } from "sonner";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AssistantCard } from "@/components/results/AssistantCard";
+import { TermHelp } from "@/components/estimate/TermHelp";
+import type { Term } from "@/lib/estimate/glossary";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { useEstimate } from "@/hooks/useEstimate";
@@ -186,14 +189,70 @@ const Results = () => {
     you: moneyRange(split(low.patientPays)[i], split(high.patientPays)[i]),
   }));
 
-  const breakdown: [string, string][] = [
-    ["Deductible", moneyRange(low.deductiblePortion, high.deductiblePortion)],
-    ["Copay", moneyRange(low.copayPortion, high.copayPortion)],
-    ["Coinsurance", moneyRange(low.coinsurancePortion, high.coinsurancePortion)],
+  const range = moneyRange(low.patientPays, high.patientPays);
+  const assumesNothingPaid = inputs.deductibleMet === 0 && inputs.oopMet === 0;
+
+  const breakdown: [string, string, Term][] = [
+    ["Deductible", moneyRange(low.deductiblePortion, high.deductiblePortion), "deductible"],
+    ["Copay", moneyRange(low.copayPortion, high.copayPortion), "copay"],
+    ["Coinsurance", moneyRange(low.coinsurancePortion, high.coinsurancePortion), "coinsurance"],
   ];
   if (capApplied) {
-    breakdown.push(["Out-of-pocket max adjustment", moneyRange(low.patientPays - low.beforeCap, high.patientPays - high.beforeCap)]);
+    breakdown.push([
+      "Out-of-pocket max adjustment",
+      moneyRange(low.patientPays - low.beforeCap, high.patientPays - high.beforeCap),
+      "oopMax",
+    ]);
   }
+
+  const tiles: [string, string, Term][] = [
+    ["Estimated Copayment", moneyRange(low.copayPortion, high.copayPortion), "copay"],
+    ["Deductible Remaining", money(deductibleRemaining), "deductible"],
+    ["Estimated Insurance Coverage", moneyRange(low.insurancePays, high.insurancePays), "insuranceCoverage"],
+  ];
+
+  const steps: { title: string; term?: Term; text: string }[] = [
+    {
+      title: "Expected price",
+      text: `${selected.provider.name} is expected to charge your plan ${moneyRange(low.allowed, high.allowed)} for this ${procedure.label.toLowerCase()}.`,
+    },
+    {
+      title: "Deductible",
+      term: "deductible",
+      text:
+        deductibleRemaining > 0
+          ? `You have ${money(deductibleRemaining)} of your ${money(inputs.deductible)} deductible left, so ${moneyRange(low.deductiblePortion, high.deductiblePortion)} of the price goes to that first.`
+          : `You've already met your ${money(inputs.deductible)} deductible, so nothing goes to it.`,
+    },
+    {
+      title: "Copay",
+      term: "copay",
+      text: `Then you pay your flat copay: ${moneyRange(low.copayPortion, high.copayPortion)}.`,
+    },
+    {
+      title: "Coinsurance",
+      term: "coinsurance",
+      text: `You pay ${inputs.coinsurancePct}% of what's left, which is ${moneyRange(low.coinsurancePortion, high.coinsurancePortion)}.`,
+    },
+    {
+      title: "Out-of-pocket maximum",
+      term: "oopMax",
+      text: capApplied
+        ? `You only have ${money(low.oopRemaining)} left before your out-of-pocket maximum, so your total is capped at ${range}.`
+        : `Your total of ${range} is below the ${money(low.oopRemaining)} left before your out-of-pocket maximum, so no cap applies.`,
+    },
+    {
+      title: "Insurance",
+      term: "insuranceCoverage",
+      text: `Your plan pays the rest: ${moneyRange(low.insurancePays, high.insurancePays)}.`,
+    },
+  ];
+
+  // Returns to the wizard's insurance step with every current answer kept (a saved estimate is loaded first).
+  const edit = () => {
+    setInputs({ ...inputs, providerId: selected.provider.id });
+    navigate("/?step=insurance#estimate");
+  };
 
   const download = () => {
     const blob = buildEstimatePdf(inputs, selected);
@@ -223,6 +282,10 @@ const Results = () => {
             </p>
           </div>
           <div className="flex flex-wrap gap-3">
+            <Button variant="outline" onClick={edit}>
+              <Pencil aria-hidden="true" />
+              Edit my information
+            </Button>
             {!user ? (
               <Button asChild variant="outline">
                 <Link to="/login?next=%2Fresults">
@@ -252,70 +315,120 @@ const Results = () => {
           </div>
         </header>
 
-        <p role="note" className="mt-6 flex items-start gap-3 rounded-2xl border border-warning-strong/20 bg-warning-soft px-5 py-4 text-sm font-medium text-warning-strong">
-          <Info className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
-          <span>{DISCLAIMER} Prices and provider ratings shown here are sample data.</span>
-        </p>
+        <section aria-labelledby="cost-title" className={cn(card, "mt-8 border-primary/30 shadow-lift")}>
+          <div className="grid gap-8 lg:grid-cols-2 lg:gap-12">
+            <div>
+              <h2 id="cost-title" className="text-lg font-bold">
+                Your estimated out-of-pocket cost
+              </h2>
+              <p className="mt-3 text-5xl font-extrabold tracking-tight text-primary sm:text-7xl">{range}</p>
+              <p className="mt-2 text-sm text-muted-foreground">at {selected.provider.name}</p>
+              <p className="mt-5 text-lg font-medium">
+                You'd likely pay {range}. Your insurance covers about {insurancePct}%.
+              </p>
+              {assumesNothingPaid && (
+                <p className="mt-2 text-sm text-muted-foreground">
+                  This assumes you haven't paid anything toward your deductible or out-of-pocket max yet this year.
+                </p>
+              )}
 
-        <div className="mt-6 grid gap-6 lg:grid-cols-2">
-          <section aria-labelledby="cost-title" className={card}>
-            <h2 id="cost-title" className="text-lg font-bold">
-              Your estimated out-of-pocket cost
-            </h2>
-            <p className="mt-3 text-5xl font-extrabold tracking-tight text-primary sm:text-6xl">
-              {moneyRange(low.patientPays, high.patientPays)}
-            </p>
-            <p className="mt-2 text-sm text-muted-foreground">at {selected.provider.name}</p>
-
-            <h3 className="mt-7 text-sm font-semibold uppercase tracking-wide text-muted-foreground">Breakdown</h3>
-            <dl className="mt-3 divide-y divide-border">
-              {breakdown.map(([k, v]) => (
-                <div key={k} className="flex justify-between gap-4 py-2.5">
-                  <dt className="text-muted-foreground">{k}</dt>
-                  <dd className="font-medium tabular-nums">{v}</dd>
+              <div className="mt-6">
+                <div
+                  className="flex h-4 overflow-hidden rounded-full bg-muted"
+                  role="img"
+                  aria-label={`Insurance pays about ${insurancePct}% and you pay about ${youPct}% of the expected price`}
+                >
+                  <div className="bg-teal transition-all duration-300" style={{ width: `${insurancePct}%` }} />
+                  <div className="bg-primary transition-all duration-300" style={{ width: `${youPct}%` }} />
                 </div>
-              ))}
-              <div className="flex justify-between gap-4 py-3 text-lg font-bold">
-                <dt>Total</dt>
-                <dd className="tabular-nums">{moneyRange(low.patientPays, high.patientPays)}</dd>
-              </div>
-            </dl>
-
-            <ul className="mt-5 grid gap-3 sm:grid-cols-3">
-              {[
-                ["Estimated Copayment", moneyRange(low.copayPortion, high.copayPortion)],
-                ["Deductible Remaining", money(deductibleRemaining)],
-                ["Estimated Insurance Coverage", moneyRange(low.insurancePays, high.insurancePays)],
-              ].map(([label, value]) => (
-                <li key={label} className="rounded-xl bg-secondary p-4">
-                  <p className="text-xs font-medium text-secondary-foreground">{label}</p>
-                  <p className="mt-1 text-lg font-bold tabular-nums">{value}</p>
-                </li>
-              ))}
-            </ul>
-
-            <div className="mt-6">
-              <div
-                className="flex h-4 overflow-hidden rounded-full bg-muted"
-                role="img"
-                aria-label={`Insurance pays about ${insurancePct}% and you pay about ${youPct}% of the expected price`}
-              >
-                <div className="bg-teal transition-all duration-300" style={{ width: `${insurancePct}%` }} />
-                <div className="bg-primary transition-all duration-300" style={{ width: `${youPct}%` }} />
-              </div>
-              <div className="mt-2 flex justify-between text-sm">
-                <span className="flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-teal" aria-hidden="true" />
-                  Insurance {insurancePct}%
-                </span>
-                <span className="flex items-center gap-2">
-                  You {youPct}%
-                  <span className="h-2.5 w-2.5 rounded-full bg-primary" aria-hidden="true" />
-                </span>
+                <div className="mt-2 flex justify-between text-sm">
+                  <span className="flex items-center gap-2">
+                    <span className="h-2.5 w-2.5 rounded-full bg-teal" aria-hidden="true" />
+                    Insurance {insurancePct}%
+                  </span>
+                  <span className="flex items-center gap-2">
+                    You {youPct}%
+                    <span className="h-2.5 w-2.5 rounded-full bg-primary" aria-hidden="true" />
+                  </span>
+                </div>
               </div>
             </div>
-          </section>
 
+            <div>
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Breakdown</h3>
+              <dl className="mt-3 divide-y divide-border">
+                {breakdown.map(([k, v, term]) => (
+                  <div key={k} className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="flex items-center gap-1 text-muted-foreground">
+                      {k}
+                      <TermHelp term={term} />
+                    </dt>
+                    <dd className="font-medium tabular-nums">{v}</dd>
+                  </div>
+                ))}
+                <div className="flex justify-between gap-4 py-3 text-lg font-bold">
+                  <dt>Total</dt>
+                  <dd className="tabular-nums">{range}</dd>
+                </div>
+              </dl>
+            </div>
+          </div>
+
+          <ul className="mt-6 grid gap-3 sm:grid-cols-3">
+            {tiles.map(([label, value, term]) => (
+              <li key={label} className="rounded-xl bg-secondary p-4">
+                <p className="flex items-center gap-1 text-xs font-medium text-secondary-foreground">
+                  {label}
+                  <TermHelp term={term} />
+                </p>
+                <p className="mt-1 text-lg font-bold tabular-nums">{value}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <p role="note" className="mt-3 flex items-start gap-2 px-1 text-sm text-muted-foreground">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            {DISCLAIMER} Prices and provider ratings shown here are sample data. Based on the plan details you entered.
+            If your coverage or amounts paid so far change, update your information to get a new estimate.
+          </span>
+        </p>
+
+        <section aria-labelledby="how-title" className={cn(card, "mt-6 !py-2")}>
+          <Accordion type="single" collapsible defaultValue="how">
+            <AccordionItem value="how" className="border-b-0">
+              <AccordionTrigger className="text-left hover:no-underline">
+                <span id="how-title" className="text-lg font-bold">
+                  How we calculated this
+                </span>
+              </AccordionTrigger>
+              <AccordionContent className="pb-5">
+                <p className="rounded-xl bg-secondary px-4 py-3 font-medium text-secondary-foreground">
+                  Your cost = deductible + copay + coinsurance, capped at your out-of-pocket maximum.
+                </p>
+                <ol className="mt-5 grid gap-x-10 gap-y-4 leading-relaxed md:grid-cols-2">
+                  {steps.map(({ title, term, text }, i) => (
+                    <li key={title} className="flex gap-3">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-bold text-primary">
+                        {i + 1}
+                      </span>
+                      <div>
+                        <p className="flex items-center gap-1 font-semibold">
+                          {title}
+                          {term && <TermHelp term={term} />}
+                        </p>
+                        <p className="text-muted-foreground">{text}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
+        </section>
+
+        <div className="mt-6 grid gap-6 lg:grid-cols-2">
           <section aria-labelledby="compare-title" className={card}>
             <div className="flex items-center justify-between gap-3">
               <h2 id="compare-title" className="text-lg font-bold">
@@ -370,48 +483,6 @@ const Results = () => {
           </section>
 
           <AssistantCard key={selected.provider.id} inputs={inputs} selected={selected} all={all} />
-
-          <section aria-labelledby="how-title" className={card}>
-            <h2 id="how-title" className="text-lg font-bold">
-              How we calculated this
-            </h2>
-            <ol className="mt-4 space-y-4 text-sm leading-relaxed">
-              {[
-                [
-                  "Expected price",
-                  `${selected.provider.name} is expected to charge your plan ${moneyRange(low.allowed, high.allowed)} for this ${procedure.label.toLowerCase()}.`,
-                ],
-                [
-                  "Deductible",
-                  deductibleRemaining > 0
-                    ? `You have ${money(deductibleRemaining)} of your ${money(inputs.deductible)} deductible left, so ${moneyRange(low.deductiblePortion, high.deductiblePortion)} of the price goes to that first.`
-                    : `You've already met your ${money(inputs.deductible)} deductible, so nothing goes to it.`,
-                ],
-                ["Copay", `Then you pay your flat copay: ${moneyRange(low.copayPortion, high.copayPortion)}.`],
-                [
-                  "Coinsurance",
-                  `You pay ${inputs.coinsurancePct}% of what's left, which is ${moneyRange(low.coinsurancePortion, high.coinsurancePortion)}.`,
-                ],
-                [
-                  "Out-of-pocket maximum",
-                  capApplied
-                    ? `You only have ${money(low.oopRemaining)} left before your out-of-pocket maximum, so your total is capped at ${moneyRange(low.patientPays, high.patientPays)}.`
-                    : `Your total of ${moneyRange(low.patientPays, high.patientPays)} is below the ${money(low.oopRemaining)} left before your out-of-pocket maximum, so no cap applies.`,
-                ],
-                ["Insurance", `Your plan pays the rest: ${moneyRange(low.insurancePays, high.insurancePays)}.`],
-              ].map(([title, text], i) => (
-                <li key={title} className="flex gap-3">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-bold text-primary">
-                    {i + 1}
-                  </span>
-                  <p>
-                    <span className="font-semibold">{title}. </span>
-                    <span className="text-muted-foreground">{text}</span>
-                  </p>
-                </li>
-              ))}
-            </ol>
-          </section>
         </div>
 
         <section aria-labelledby="detail-title" className={cn(card, "mt-6")}>
@@ -443,7 +514,7 @@ const Results = () => {
                   <TableCell>Total</TableCell>
                   <TableCell className="text-right tabular-nums">{moneyRange(low.allowed, high.allowed)}</TableCell>
                   <TableCell className="text-right tabular-nums">{moneyRange(low.insurancePays, high.insurancePays)}</TableCell>
-                  <TableCell className="text-right tabular-nums">{moneyRange(low.patientPays, high.patientPays)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{range}</TableCell>
                 </TableRow>
               </TableFooter>
             </Table>

@@ -9,3 +9,5 @@
 - After sign-in, the destination comes from `src/lib/next-path.ts` (same-site paths only); OAuth always returns to the site root.
 - New accounts get a profile and three `is_demo` estimates from the `handle_new_user` database trigger. Why: seed rows are never created from the browser.
 - vitest stays on v3 while the project is on Vite 5.
+- Insurance definitions live only in `src/lib/estimate/glossary.ts` and are shown through `<TermHelp term>` (a Popover, so it works on tap). Why: one wording everywhere.
+- Wizard text-field state, validation and conversion to calculator inputs live in `src/lib/estimate/form.ts` with tests; optional blanks become 0 there, never in the engine. `/?step=insurance#estimate` opens the wizard on the insurance step when an estimate is in the session.

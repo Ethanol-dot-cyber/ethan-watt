@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Calculator, Check, ChevronsUpDown, Pencil } from "lucide-react";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -18,82 +19,98 @@ import {
   getProcedure,
   getSettingLabel,
   matchProcedure,
-  parseInputs,
-  type EstimateInputs,
 } from "@/lib/estimate/data";
+import {
+  EMPTY_FORM,
+  STEP_FIELDS,
+  formToInputs,
+  isBlank,
+  toForm,
+  toNumber,
+  validate,
+  type Errors,
+  type FieldKey,
+  type FormState,
+} from "@/lib/estimate/form";
 import { money } from "@/lib/estimate/format";
+import type { Term } from "@/lib/estimate/glossary";
 import { DocumentUpload, type ExtractedFields } from "./DocumentUpload";
+import { TermHelp } from "./TermHelp";
 
 const STEPS = ["Patient Info", "Procedure", "Insurance", "Review"] as const;
 
-type FieldKey = Exclude<keyof EstimateInputs, "providerId">;
-type FormState = Record<FieldKey, string>;
-type Errors = Partial<Record<FieldKey, string>>;
 type DocStatus = "found" | "confirm" | "missing";
 
-const MONEY_FIELDS: { key: FieldKey; label: string; placeholder: string; hint?: string }[] = [
-  { key: "deductible", label: "Annual deductible", placeholder: "1,500" },
-  { key: "deductibleMet", label: "Already paid toward deductible", placeholder: "1,450", hint: "This year so far" },
-  { key: "copay", label: "Copayment", placeholder: "25" },
-  { key: "oopMax", label: "Out-of-pocket maximum", placeholder: "4,000" },
-  { key: "oopMet", label: "Already paid toward out-of-pocket max", placeholder: "1,450", hint: "This year so far" },
-];
-
-const EMPTY: FormState = {
-  firstName: "",
-  state: "",
-  planType: "",
-  procedureId: "",
-  setting: "",
-  zip: "",
-  insurer: "",
-  deductible: "",
-  deductibleMet: "",
-  copay: "",
-  coinsurancePct: "",
-  oopMax: "",
-  oopMet: "",
-};
-
-const toForm = (inputs: EstimateInputs): FormState => {
-  const form = { ...EMPTY };
-  (Object.keys(EMPTY) as FieldKey[]).forEach((k) => (form[k] = String(inputs[k])));
-  return form;
-};
-
-const toNumber = (value: string) => {
-  const cleaned = value.replace(/[$,%\s]/g, "");
-  return cleaned === "" ? NaN : Number(cleaned);
-};
-
-const STEP_FIELDS: FieldKey[][] = [
-  ["firstName", "state", "planType"],
-  ["procedureId", "setting", "zip"],
-  ["insurer", "deductible", "deductibleMet", "copay", "coinsurancePct", "oopMax", "oopMet"],
-];
-
-function validate(form: FormState): Errors {
-  const errors: Errors = {};
-  if (!form.firstName.trim()) errors.firstName = "Enter your first name.";
-  if (!form.state) errors.state = "Choose your state.";
-  if (!form.planType) errors.planType = "Choose your plan type.";
-  if (!form.procedureId) errors.procedureId = "Choose a procedure.";
-  if (!form.setting) errors.setting = "Choose where you'll have it.";
-  if (!/^\d{5}$/.test(form.zip.trim())) errors.zip = "Enter a 5-digit ZIP code.";
-  if (!form.insurer.trim()) errors.insurer = "Enter your insurance provider.";
-
-  for (const key of ["deductible", "deductibleMet", "copay", "coinsurancePct", "oopMax", "oopMet"] as const) {
-    const n = toNumber(form[key]);
-    if (Number.isNaN(n)) errors[key] = "Enter an amount (use 0 if none).";
-    else if (n < 0) errors[key] = "This can't be negative.";
-  }
-  if (!errors.coinsurancePct && toNumber(form.coinsurancePct) > 100) errors.coinsurancePct = "Enter a percentage from 0 to 100.";
-  if (!errors.deductible && !errors.deductibleMet && toNumber(form.deductibleMet) > toNumber(form.deductible))
-    errors.deductibleMet = "This can't be more than your deductible.";
-  if (!errors.oopMax && !errors.oopMet && toNumber(form.oopMet) > toNumber(form.oopMax))
-    errors.oopMet = "This can't be more than your out-of-pocket maximum.";
-  return errors;
+interface AmountField {
+  key: FieldKey;
+  label: string;
+  placeholder: string;
+  hint: string;
+  term: Term;
+  required: boolean;
+  suffix?: "%";
 }
+
+const PLAN_COST_FIELDS: AmountField[] = [
+  {
+    key: "deductible",
+    label: "Annual deductible",
+    placeholder: "1,500",
+    hint: 'On your insurance card or Summary of Benefits, listed as "Deductible".',
+    term: "deductible",
+    required: true,
+  },
+  {
+    key: "copay",
+    label: "Copayment",
+    placeholder: "25",
+    hint: "On your insurance card, listed by visit type. Enter 0 if you have none.",
+    term: "copay",
+    required: true,
+  },
+  {
+    key: "coinsurancePct",
+    label: "Coinsurance",
+    placeholder: "20",
+    hint: 'In your Summary of Benefits, such as "You pay 20%". Enter 0 if you have none.',
+    term: "coinsurance",
+    required: true,
+    suffix: "%",
+  },
+  {
+    key: "oopMax",
+    label: "Out-of-pocket maximum",
+    placeholder: "4,000",
+    hint: 'In your Summary of Benefits, listed as "Out-of-pocket limit".',
+    term: "oopMax",
+    required: true,
+  },
+];
+
+const PAID_FIELDS: AmountField[] = [
+  {
+    key: "deductibleMet",
+    label: "Already paid toward deductible",
+    placeholder: "0",
+    hint: "In your member portal or latest Explanation of Benefits. Leave blank for $0.",
+    term: "paidSoFar",
+    required: false,
+  },
+  {
+    key: "oopMet",
+    label: "Already paid toward out-of-pocket max",
+    placeholder: "0",
+    hint: "In your member portal or latest Explanation of Benefits. Leave blank for $0.",
+    term: "paidSoFar",
+    required: false,
+  },
+];
+
+const WHERE_TO_FIND = [
+  ["Insurance card", "Your insurance provider, plan type and often your copay amounts."],
+  ["Summary of Benefits and Coverage", "Your deductible, coinsurance and out-of-pocket maximum. Your insurer or employer can send it."],
+  ["Member portal or Explanation of Benefits", "How much you've already paid toward your deductible and out-of-pocket maximum this year."],
+];
 
 /** Selected option is highlighted in blue. */
 const itemClass =
@@ -113,6 +130,8 @@ function DocBadge({ status }: { status?: DocStatus }) {
 function Field({
   id,
   label,
+  required = true,
+  term,
   error,
   hint,
   status,
@@ -120,27 +139,33 @@ function Field({
 }: {
   id: string;
   label: string;
+  required?: boolean;
+  term?: Term;
   error?: string;
-  hint?: string;
+  hint: string;
   status?: DocStatus;
   children: ReactNode;
 }) {
   return (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label htmlFor={id} className="font-medium">
-          {label}
-        </Label>
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <div className="flex items-center gap-1">
+          <Label htmlFor={id} className="font-medium leading-6">
+            {label} <span className="ml-1 text-xs font-normal text-muted-foreground">{required ? "Required" : "Optional"}</span>
+          </Label>
+          {term && <TermHelp term={term} />}
+        </div>
         <DocBadge status={status} />
       </div>
       {children}
-      {error ? (
+      {error && (
         <p id={`${id}-error`} className="text-sm text-destructive">
           {error}
         </p>
-      ) : (
-        hint && <p className="text-sm text-muted-foreground">{hint}</p>
       )}
+      <p id={`${id}-hint`} className="text-sm text-muted-foreground">
+        {hint}
+      </p>
     </div>
   );
 }
@@ -152,11 +177,12 @@ export function EstimateWizard() {
   const { inputs: current, setInputs } = useEstimate();
   const headingRef = useRef<HTMLHeadingElement>(null);
 
-  const [step, setStep] = useState(0);
+  // "Edit my information" on the results page returns here, straight to the insurance step.
+  const [step, setStep] = useState(() => (current && searchParams.get("step") === "insurance" ? 2 : 0));
   const [form, setForm] = useState<FormState>(() => {
     if (current) return toForm(current);
     const match = matchProcedure(searchParams.get("q") ?? "");
-    return match ? { ...EMPTY, procedureId: match.id } : EMPTY;
+    return match ? { ...EMPTY_FORM, procedureId: match.id } : EMPTY_FORM;
   });
   const [errors, setErrors] = useState<Errors>({});
   const [docStatus, setDocStatus] = useState<Partial<Record<FieldKey, DocStatus>>>({});
@@ -193,22 +219,7 @@ export function EstimateWizard() {
       goTo(STEP_FIELDS.findIndex((fields) => fields.some((k) => all[k])));
       return;
     }
-    const parsed = parseInputs({
-      firstName: form.firstName.trim(),
-      state: form.state,
-      planType: form.planType,
-      procedureId: form.procedureId,
-      setting: form.setting,
-      zip: form.zip.trim(),
-      insurer: form.insurer.trim(),
-      deductible: toNumber(form.deductible),
-      deductibleMet: toNumber(form.deductibleMet),
-      copay: toNumber(form.copay),
-      coinsurancePct: toNumber(form.coinsurancePct),
-      oopMax: toNumber(form.oopMax),
-      oopMet: toNumber(form.oopMet),
-      providerId: current?.providerId ?? SAMPLE_INPUTS.providerId,
-    });
+    const parsed = formToInputs(form, current?.providerId ?? SAMPLE_INPUTS.providerId);
     if (!parsed) return;
     setInputs(parsed);
     navigate("/results");
@@ -248,26 +259,43 @@ export function EstimateWizard() {
     goTo(3);
   };
 
-  const describedBy = (key: FieldKey) => (errors[key] ? `${fid(key)}-error` : undefined);
+  const describedBy = (key: FieldKey) => (errors[key] ? `${fid(key)}-error ${fid(key)}-hint` : `${fid(key)}-hint`);
 
-  const moneyField = (f: (typeof MONEY_FIELDS)[number]) => (
-      <Field key={f.key} id={fid(f.key)} label={f.label} error={errors[f.key]} hint={f.hint} status={docStatus[f.key]}>
-        <div className="relative">
+  const amountField = (f: AmountField) => (
+    <Field
+      key={f.key}
+      id={fid(f.key)}
+      label={f.label}
+      required={f.required}
+      term={f.term}
+      error={errors[f.key]}
+      hint={f.hint}
+      status={docStatus[f.key]}
+    >
+      <div className="relative">
+        {!f.suffix && (
           <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true">
             $
           </span>
-          <Input
-            id={fid(f.key)}
-            inputMode="decimal"
-            placeholder={f.placeholder}
-            className="pl-7"
-            value={form[f.key]}
-            onChange={(e) => set(f.key, e.target.value)}
-            aria-invalid={!!errors[f.key]}
-            aria-describedby={describedBy(f.key)}
-          />
-        </div>
-      </Field>
+        )}
+        <Input
+          id={fid(f.key)}
+          inputMode="decimal"
+          placeholder={f.placeholder}
+          className={f.suffix ? "pr-8" : "pl-7"}
+          value={form[f.key]}
+          onChange={(e) => set(f.key, e.target.value)}
+          aria-required={f.required}
+          aria-invalid={!!errors[f.key]}
+          aria-describedby={describedBy(f.key)}
+        />
+        {f.suffix && (
+          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true">
+            {f.suffix}
+          </span>
+        )}
+      </div>
+    </Field>
   );
 
   const procedure = form.procedureId ? getProcedure(form.procedureId) : null;
@@ -276,15 +304,16 @@ export function EstimateWizard() {
     const n = toNumber(form[key]);
     return Number.isNaN(n) ? "—" : money(n);
   };
+  const paidOrAssumed = (key: FieldKey) => (isBlank(form[key]) ? "$0 (assumed)" : moneyOrDash(key));
 
-  const review: { title: string; step: number; rows: [string, string][] }[] = [
+  const review: { title: string; step: number; rows: [string, string, Term?][] }[] = [
     {
       title: "Patient info",
       step: 0,
       rows: [
         ["First name", form.firstName || "—"],
         ["State", form.state || "—"],
-        ["Plan type", form.planType || "—"],
+        ["Plan type", form.planType || "—", "planType"],
       ],
     },
     {
@@ -301,12 +330,12 @@ export function EstimateWizard() {
       step: 2,
       rows: [
         ["Provider", form.insurer || "—"],
-        ["Annual deductible", moneyOrDash("deductible")],
-        ["Paid toward deductible", moneyOrDash("deductibleMet")],
-        ["Copayment", moneyOrDash("copay")],
-        ["Coinsurance", form.coinsurancePct ? `${form.coinsurancePct}%` : "—"],
-        ["Out-of-pocket maximum", moneyOrDash("oopMax")],
-        ["Paid toward out-of-pocket max", moneyOrDash("oopMet")],
+        ["Annual deductible", moneyOrDash("deductible"), "deductible"],
+        ["Copayment", moneyOrDash("copay"), "copay"],
+        ["Coinsurance", form.coinsurancePct ? `${form.coinsurancePct}%` : "—", "coinsurance"],
+        ["Out-of-pocket maximum", moneyOrDash("oopMax"), "oopMax"],
+        ["Paid toward deductible", paidOrAssumed("deductibleMet"), "paidSoFar"],
+        ["Paid toward out-of-pocket max", paidOrAssumed("oopMet"), "paidSoFar"],
       ],
     },
   ];
@@ -371,7 +400,7 @@ export function EstimateWizard() {
           {step === 0 && (
             <div className="grid gap-5 sm:grid-cols-2">
               <div className="sm:col-span-2">
-                <Field id={fid("firstName")} label="First name" error={errors.firstName}>
+                <Field id={fid("firstName")} label="First name" error={errors.firstName} hint="We use it to personalize your estimate.">
                   <Input
                     id={fid("firstName")}
                     autoComplete="given-name"
@@ -379,14 +408,15 @@ export function EstimateWizard() {
                     maxLength={60}
                     value={form.firstName}
                     onChange={(e) => set("firstName", e.target.value)}
+                    aria-required
                     aria-invalid={!!errors.firstName}
                     aria-describedby={describedBy("firstName")}
                   />
                 </Field>
               </div>
-              <Field id={fid("state")} label="State" error={errors.state}>
+              <Field id={fid("state")} label="State" error={errors.state} hint="The state where you'll get care.">
                 <Select value={form.state} onValueChange={(v) => set("state", v)}>
-                  <SelectTrigger id={fid("state")} aria-invalid={!!errors.state} aria-describedby={describedBy("state")}>
+                  <SelectTrigger id={fid("state")} aria-required aria-invalid={!!errors.state} aria-describedby={describedBy("state")}>
                     <SelectValue placeholder="Choose your state" />
                   </SelectTrigger>
                   <SelectContent>
@@ -398,9 +428,9 @@ export function EstimateWizard() {
                   </SelectContent>
                 </Select>
               </Field>
-              <Field id={fid("planType")} label="Plan type" error={errors.planType} hint="Printed on your insurance card.">
+              <Field id={fid("planType")} label="Plan type" term="planType" error={errors.planType} hint="Printed on your insurance card.">
                 <Select value={form.planType} onValueChange={(v) => set("planType", v)}>
-                  <SelectTrigger id={fid("planType")} aria-invalid={!!errors.planType} aria-describedby={describedBy("planType")}>
+                  <SelectTrigger id={fid("planType")} aria-required aria-invalid={!!errors.planType} aria-describedby={describedBy("planType")}>
                     <SelectValue placeholder="Choose your plan type" />
                   </SelectTrigger>
                   <SelectContent>
@@ -418,7 +448,12 @@ export function EstimateWizard() {
           {step === 1 && (
             <div className="grid gap-5 sm:grid-cols-2">
               <div className="sm:col-span-2">
-                <Field id={fid("procedureId")} label="Procedure" error={errors.procedureId}>
+                <Field
+                  id={fid("procedureId")}
+                  label="Procedure"
+                  error={errors.procedureId}
+                  hint="The name on your doctor's order or referral."
+                >
                   <Popover open={procedureOpen} onOpenChange={setProcedureOpen}>
                     <PopoverTrigger asChild>
                       <Button
@@ -427,6 +462,7 @@ export function EstimateWizard() {
                         variant="outline"
                         role="combobox"
                         aria-expanded={procedureOpen}
+                        aria-required
                         aria-invalid={!!errors.procedureId}
                         aria-describedby={describedBy("procedureId")}
                         className={cn("w-full justify-between font-normal", !procedure && "text-muted-foreground")}
@@ -462,9 +498,9 @@ export function EstimateWizard() {
                   </Popover>
                 </Field>
               </div>
-              <Field id={fid("setting")} label="Setting" error={errors.setting}>
+              <Field id={fid("setting")} label="Setting" error={errors.setting} hint="Hospitals usually cost more than clinics.">
                 <Select value={form.setting} onValueChange={(v) => set("setting", v)}>
-                  <SelectTrigger id={fid("setting")} aria-invalid={!!errors.setting} aria-describedby={describedBy("setting")}>
+                  <SelectTrigger id={fid("setting")} aria-required aria-invalid={!!errors.setting} aria-describedby={describedBy("setting")}>
                     <SelectValue placeholder="Where will you have it?" />
                   </SelectTrigger>
                   <SelectContent>
@@ -476,7 +512,7 @@ export function EstimateWizard() {
                   </SelectContent>
                 </Select>
               </Field>
-              <Field id={fid("zip")} label="ZIP code" error={errors.zip}>
+              <Field id={fid("zip")} label="ZIP code" error={errors.zip} hint="Where you'll have the procedure.">
                 <Input
                   id={fid("zip")}
                   inputMode="numeric"
@@ -485,6 +521,7 @@ export function EstimateWizard() {
                   maxLength={5}
                   value={form.zip}
                   onChange={(e) => set("zip", e.target.value.replace(/\D/g, ""))}
+                  aria-required
                   aria-invalid={!!errors.zip}
                   aria-describedby={describedBy("zip")}
                 />
@@ -493,53 +530,76 @@ export function EstimateWizard() {
           )}
 
           {step === 2 && (
-            <div className="space-y-6">
-              <DocumentUpload onExtracted={applyDocument} />
-              {planName && (
-                <p className="rounded-xl bg-secondary px-4 py-3 text-sm text-secondary-foreground">
-                  Plan found in your document: <span className="font-semibold">{planName}</span>
-                </p>
-              )}
-              <div className="grid gap-5 sm:grid-cols-2">
-                <div className="sm:col-span-2">
-                  <Field id={fid("insurer")} label="Insurance provider" error={errors.insurer} status={docStatus.insurer}>
-                    <Input
-                      id={fid("insurer")}
-                      placeholder="e.g. Blue Shield"
-                      maxLength={80}
-                      value={form.insurer}
-                      onChange={(e) => set("insurer", e.target.value)}
-                      aria-invalid={!!errors.insurer}
-                      aria-describedby={describedBy("insurer")}
-                    />
-                  </Field>
+            <div className="space-y-8">
+              <section aria-labelledby={fid("upload-title")}>
+                <h4 id={fid("upload-title")} className="font-semibold">
+                  Fastest: upload your insurance card or Summary of Benefits and we'll fill this in
+                </h4>
+                <div className="mt-3">
+                  <DocumentUpload onExtracted={applyDocument} />
                 </div>
-                {MONEY_FIELDS.slice(0, 3).map(moneyField)}
-                <Field
-                  id={fid("coinsurancePct")}
-                  label="Coinsurance"
-                  error={errors.coinsurancePct}
-                  hint="Your share after the deductible"
-                  status={docStatus.coinsurancePct}
-                >
-                  <div className="relative">
-                    <Input
-                      id={fid("coinsurancePct")}
-                      inputMode="decimal"
-                      placeholder="20"
-                      className="pr-8"
-                      value={form.coinsurancePct}
-                      onChange={(e) => set("coinsurancePct", e.target.value)}
-                      aria-invalid={!!errors.coinsurancePct}
-                      aria-describedby={describedBy("coinsurancePct")}
-                    />
-                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true">
-                      %
-                    </span>
+                {planName && (
+                  <p className="mb-2 rounded-xl bg-secondary px-4 py-3 text-sm text-secondary-foreground">
+                    Plan found in your document: <span className="font-semibold">{planName}</span>
+                  </p>
+                )}
+                <Accordion type="single" collapsible>
+                  <AccordionItem value="where" className="rounded-xl border border-border px-4">
+                    <AccordionTrigger className="py-3 text-left text-sm font-semibold text-primary">
+                      Where do I find these numbers?
+                    </AccordionTrigger>
+                    <AccordionContent>
+                      <ul className="list-disc space-y-2 pl-5 text-muted-foreground">
+                        {WHERE_TO_FIND.map(([name, text]) => (
+                          <li key={name}>
+                            <span className="font-semibold text-foreground">{name}: </span>
+                            {text}
+                          </li>
+                        ))}
+                      </ul>
+                    </AccordionContent>
+                  </AccordionItem>
+                </Accordion>
+              </section>
+
+              <fieldset>
+                <legend className="text-lg font-bold">Your plan's costs</legend>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Usually on your insurance card or your plan's Summary of Benefits.
+                </p>
+                <div className="mt-5 grid gap-5 sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <Field
+                      id={fid("insurer")}
+                      label="Insurance provider"
+                      error={errors.insurer}
+                      hint="The company name on the front of your insurance card."
+                      status={docStatus.insurer}
+                    >
+                      <Input
+                        id={fid("insurer")}
+                        placeholder="e.g. Blue Shield"
+                        maxLength={80}
+                        value={form.insurer}
+                        onChange={(e) => set("insurer", e.target.value)}
+                        aria-required
+                        aria-invalid={!!errors.insurer}
+                        aria-describedby={describedBy("insurer")}
+                      />
+                    </Field>
                   </div>
-                </Field>
-                {MONEY_FIELDS.slice(3).map(moneyField)}
-              </div>
+                  {PLAN_COST_FIELDS.map(amountField)}
+                </div>
+              </fieldset>
+
+              <fieldset>
+                <legend className="text-lg font-bold">What you've paid so far this year</legend>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Usually in your insurer's member portal or a recent Explanation of Benefits. Not sure? Leave blank and
+                  we'll assume $0.
+                </p>
+                <div className="mt-5 grid gap-5 sm:grid-cols-2">{PAID_FIELDS.map(amountField)}</div>
+              </fieldset>
             </div>
           )}
 
@@ -555,9 +615,12 @@ export function EstimateWizard() {
                     </Button>
                   </div>
                   <dl className="mt-3 grid gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
-                    {section.rows.map(([k, v]) => (
-                      <div key={k} className="flex justify-between gap-4">
-                        <dt className="text-muted-foreground">{k}</dt>
+                    {section.rows.map(([k, v, term]) => (
+                      <div key={k} className="flex items-center justify-between gap-4">
+                        <dt className="flex items-center gap-1 text-muted-foreground">
+                          {k}
+                          {term && <TermHelp term={term} />}
+                        </dt>
                         <dd className="text-right font-medium">{v}</dd>
                       </div>
                     ))}
